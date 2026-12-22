@@ -37,7 +37,11 @@ public record AgentSpec(Type type, Path path,@Nullable String args) {
         // to init".
         String target = type == Type.JAVAAGENT ? path.toAbsolutePath().toString() : path.toString();
         String base = type.getFlag() + target;
-        return (args != null && !args.isEmpty()) ? base + "=" + args : base;
+        // For Java agents, omitting '=' passes null to premain, while a trailing '=' passes "".
+        if (args == null || (type != Type.JAVAAGENT && args.isEmpty())) {
+            return base;
+        }
+        return base + "=" + args;
     }
 
     public static boolean isParseable(String argument) {

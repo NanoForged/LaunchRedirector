@@ -1,6 +1,7 @@
 package io.github.nanoforged.launchredirector.api;
 
 import io.github.nanoforged.launchredirector.api.model.AgentSpec;
+import io.github.nanoforged.launchredirector.api.model.EnabledMod;
 import io.github.nanoforged.launchredirector.api.model.ModuleSpec;
 import io.github.nanoforged.launchredirector.api.model.Resolution;
 import lombok.*;
@@ -13,12 +14,12 @@ import java.util.*;
  *
  * <p>{@link #toMutable()} copies the containers but shares the element references, as does
  * {@link MutableLaunchContext#build()} in the other direction. That is safe only because every
- * element type is immutable ({@code String}, {@link Path}, {@link AgentSpec}, {@link ModuleSpec},
+ * element type is immutable ({@code String}, {@link Path}, {@link AgentSpec}, {@link EnabledMod}, {@link ModuleSpec},
  * {@link Resolution}); adding a mutable component to any of them would silently degrade the plugin
  * chain's isolation to a shallow copy.
  */
 @Data
-@Builder
+@Builder(toBuilder = true)
 public final class LaunchContext {
 
     private final Path javaHome;
@@ -35,6 +36,10 @@ public final class LaunchContext {
 
     @Singular("javaAgent")
     private final Set<AgentSpec> javaAgents;
+
+    /** Read-only P1 discovery snapshot keyed by mod ID, including mods without jars or SPI services. */
+    @Singular("enabledMod")
+    private final Map<String, EnabledMod> enabledMods;
 
     @Singular("moduleOption")
     private final Set<ModuleSpec> moduleOptions;

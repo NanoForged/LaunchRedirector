@@ -1,6 +1,7 @@
 package io.github.nanoforged.launchredirector.api;
 
 import io.github.nanoforged.launchredirector.api.model.AgentSpec;
+import io.github.nanoforged.launchredirector.api.model.EnabledMod;
 import io.github.nanoforged.launchredirector.api.model.ModuleSpec;
 import io.github.nanoforged.launchredirector.api.model.Resolution;
 import io.github.nanoforged.launchredirector.utils.Log;
@@ -42,6 +43,8 @@ public final class MutableLaunchContext {
     private List<String> jvmArgs;
     private Set<Path> classpath;
     private Set<AgentSpec> javaAgents;
+    /** The discovery snapshot belongs to the launcher and is shared read-only with plugins. */
+    private final Map<String, EnabledMod> enabledMods;
     private Set<ModuleSpec> moduleOptions;
     private List<String> programArgs;
     private String mainClass;
@@ -60,6 +63,7 @@ public final class MutableLaunchContext {
         setJvmArgs(ctx.getJvmArgs());
         setClasspath(ctx.getClasspath());
         setJavaAgents(ctx.getJavaAgents());
+        enabledMods = ctx.getEnabledMods();
         setModuleOptions(ctx.getModuleOptions());
         setProgramArgs(ctx.getProgramArgs());
         setMainClass(ctx.getMainClass());
@@ -82,15 +86,16 @@ public final class MutableLaunchContext {
 
     /** Unmodifiable snapshot of the classpath. */
     public Set<Path> getClasspath() {
-        return Set.copyOf(classpath);
+        return Collections.unmodifiableSet(new LinkedHashSet<>(classpath));
     }
 
+    /** Iteration order is the order in which the JVM will invoke premain. */
     public Set<AgentSpec> getJavaAgents() {
-        return Set.copyOf(javaAgents);
+        return Collections.unmodifiableSet(new LinkedHashSet<>(javaAgents));
     }
 
     public Set<ModuleSpec> getModuleOptions() {
-        return Set.copyOf(moduleOptions);
+        return Collections.unmodifiableSet(new LinkedHashSet<>(moduleOptions));
     }
 
     /** Unmodifiable snapshot of the program arguments, in order. */
@@ -303,6 +308,7 @@ public final class MutableLaunchContext {
                 .jvmArgs(jvmArgs)
                 .classpath(classpath)
                 .javaAgents(javaAgents)
+                .enabledMods(enabledMods)
                 .moduleOptions(moduleOptions)
                 .programArgs(programArgs)
                 .mainClass(mainClass)

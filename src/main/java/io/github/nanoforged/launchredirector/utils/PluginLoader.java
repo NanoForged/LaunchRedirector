@@ -3,6 +3,7 @@ package io.github.nanoforged.launchredirector.utils;
 import io.github.nanoforged.launchredirector.LaunchRedirector;
 import io.github.nanoforged.launchredirector.api.ILaunchConfigPlugin;
 import io.github.nanoforged.launchredirector.api.LaunchContext;
+import io.github.nanoforged.launchredirector.api.model.EnabledMod;
 
 import java.io.IOException;
 import java.lang.instrument.Instrumentation;
@@ -10,58 +11,54 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.ServiceConfigurationError;
 import java.util.ServiceLoader;
+import java.util.Set;
 import java.util.jar.JarFile;
 
 /**
- * Loads the {@link ILaunchConfigPlugin} implementations shipped by enabled mods and runs them as a
- * responsibility chain over the launch context. No plugin failure may abort the relaunch: only a
- * missing {@link Instrumentation} does, because without it no mod jar can be made loadable at all.
+ * Prepares the child agents, then runs the {@link ILaunchConfigPlugin} chain over the launch context.
+ * Only SPI jars need to be appended to the launcher via {@link Instrumentation}.
  */
 public final class PluginLoader {
 
     /** Appended mod jars are remembered so a repeated chain run does not re-append them. */
-    private static final List<Path> APPENDED_JARS = new ArrayList<>();
+    private static final Set<Path> APPENDED_JARS = new HashSet<>();
 
     private PluginLoader() {
     }
 
     public static LaunchContext applyPlugins(LaunchContext ctx) {
+        Path modsDir = ModJarHelper.resolveModsDir(ctx.getWorkingDirectory());
+        Map<String, EnabledMod> mods = ModJarHelper.getEnabledMods(modsDir);
+        LaunchContext initial = ctx.toBuilder()
+                .clearEnabledMods().enabledMods(mods)
+                .javaAgents(ModAgentLoader.collect(mods, ctx.getJavaAgents()))
+                .build();
+
+        List<ModJarHelper.ModSpec> modSpecs = ModJarHelper.collectSpiMods(mods);
+        if (modSpecs.isEmpty()) {
+            return initial;
+        }
         Instrumentation inst = LaunchRedirector.getInstrumentation();
         if (inst == null) {
             throw new IllegalStateException("Instrumentation unavailable");
         }
 
-        // the mods directory comes from a system property a plugin may rewrite, so it is resolved once
-        // here and reused for the rest of the chain
-        Path modsDir = ModJarHelper.resolveModsDir(ctx.getWorkingDirectory());
-        List<ModJarHelper.ModSpec> modSpecs = ModJarHelper.getModSpecs(modsDir);
-        if (modSpecs.isEmpty()) {
-            Log.info("[LaunchRedirector] No enabled mod implements ILaunchConfigPlugin, skipping plugin chain.");
-            return ctx;
-        }
-
         appendModJars(inst, modSpecs);
 
-        List<ILaunchConfigPlugin> plugins = new ArrayList<>();
-        ServiceLoader.load(ILaunchConfigPlugin.class, ClassLoader.getSystemClassLoader())
-                .forEach(plugins::add);
-
-        if (plugins.isEmpty()) {
-            Log.info("[LaunchRedirector] No ILaunchConfigPlugin found after classpath append.");
-            return ctx;
-        }
-
-        Map<String, Integer> registry = resolvePriorities(plugins);
+        List<ILaunchConfigPlugin> plugins = loadPlugins();
+        Map<String, Integer> registry = Map.copyOf(resolvePriorities(plugins));
         List<ILaunchConfigPlugin> ordered = orderPlugins(plugins, registry);
 
         for (ILaunchConfigPlugin plugin : ordered) {
-            safeRun("preProcess", plugin, () -> plugin.preProcess(Map.copyOf(registry)));
+            safeRun("preProcess", plugin, () -> plugin.preProcess(registry));
         }
 
-        LaunchContext last = ctx;
+        LaunchContext last = initial;
         for (ILaunchConfigPlugin plugin : ordered) {
             LaunchContext next = safeProcess(plugin, last);
             if (next != null && next != last) {
@@ -77,7 +74,23 @@ public final class PluginLoader {
         return last;
     }
 
-    private static void appendModJars(Instrumentation inst, List<ModJarHelper.ModSpec> modSpecs) {
+    private static List<ILaunchConfigPlugin> loadPlugins() {
+        List<ILaunchConfigPlugin> plugins = new ArrayList<>();
+        var providers = ServiceLoader.load(ILaunchConfigPlugin.class, ClassLoader.getSystemClassLoader()).iterator();
+        while (true) {
+            try {
+                // hasNext() can already link a provider class whose dependencies are missing.
+                if (!providers.hasNext()) {
+                    return plugins;
+                }
+                plugins.add(providers.next());
+            } catch (ServiceConfigurationError | LinkageError e) {
+                Log.warn("[LaunchRedirector] Cannot load launch config plugin: " + describe(e));
+            }
+        }
+    }
+
+    private static synchronized void appendModJars(Instrumentation inst, List<ModJarHelper.ModSpec> modSpecs) {
         for (ModJarHelper.ModSpec modSpec : modSpecs) {
             for (Path jar : modSpec.jars()) {
                 if (APPENDED_JARS.contains(jar)) {
@@ -151,6 +164,9 @@ public final class PluginLoader {
             LaunchContext next = plugin.process(previous.toMutable());
             if (next == null) {
                 Log.warn("[LaunchRedirector] Plugin " + name + " returned null, keeping previous context.");
+            } else if (!next.getEnabledMods().equals(previous.getEnabledMods())) {
+                // A plugin may construct a new context from scratch. Discovery is fixed for this launch.
+                return next.toBuilder().clearEnabledMods().enabledMods(previous.getEnabledMods()).build();
             }
             return next;
         } catch (Throwable t) {

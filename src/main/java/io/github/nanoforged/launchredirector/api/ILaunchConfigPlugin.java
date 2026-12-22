@@ -19,8 +19,8 @@ public interface ILaunchConfigPlugin {
     int DEFAULT_PRIORITY = 100;
 
     /**
-     * Runs before the context exists, for stateful initialization or for inspecting which other
-     * plugins are present.
+     * Runs before the first process call, for stateful initialization or for inspecting which
+     * other plugins are present.
      *
      * @param plugins unmodifiable {@code plugin class name -> resolved priority} registry; the chain
      *                order is already fixed, so no entry here can change when a plugin executes
@@ -29,7 +29,8 @@ public interface ILaunchConfigPlugin {
     }
 
     /**
-     * Adjusts the mutable copy of the previous plugin's context.
+     * Adjusts the mutable copy of the previous plugin's context. The first plugin sees inherited
+     * agents followed by the ordered mod declarations. All plugins share the read-only mod index.
      *
      * @param ctx a mutable copy owned by this call; mutations are not visible to other plugins
      * @return the context for the next plugin, never {@code null}

@@ -14,8 +14,18 @@ repositories {
 dependencies {
     annotationProcessor(compileOnly("org.projectlombok:lombok:1.18.42"))
     implementation "net.lenni0451.classtransform:core:1.15.1"
-    compileOnly("org.json:json:20140107")
+    def json = "org.json:json:20140107"
+    compileOnly(json)
     compileOnly("org.jetbrains:annotations:26.0.2")
+
+    testRuntimeOnly(json)
+    testImplementation platform("org.junit:junit-bom:5.13.4")
+    testImplementation "org.junit.jupiter:junit-jupiter"
+    testRuntimeOnly "org.junit.platform:junit-platform-launcher"
+}
+
+test {
+    useJUnitPlatform()
 }
 
 java {

@@ -10,7 +10,7 @@ import java.time.format.DateTimeFormatter;
  * Minimal file logger for the pre-main agent.
  * <p>Configured by system properties, which are read once when this class initializes:
  * <ul>
- *   <li>{@code -Dlaunch.redirector.log=ture} to enable logging entirely, including the file itself.
+ *   <li>{@code -Dlaunch.redirector.log=true} enables file logging.
  *   </li>
  *   <li>{@code -Dlaunch.redirector.log.file=<path>} writes somewhere other than the working
  *   directory.</li>

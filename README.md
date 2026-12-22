@@ -1,83 +1,122 @@
 # LaunchRedirector
 
-Pre-main agent: intercepts the game launch arguments and relaunches the game with the modified ones.
+LaunchRedirector（LR）在 Starsector 启动器进程（P1）中读取已启用的模组，组装启动参数，再启动游戏进程（P2）。模组作者可以同时使用两种接入方式。
 
-## 想法
+- **已有 Java Agent** 时，在模组里添加 [`launchredirector.json`](#接入已有的-java-agent)。P2 执行 Agent 的 `premain`，由 Agent 注册自己的类转换器。
+- **需要动态修改启动参数、类路径或主类** 时，编写 [SPI 插件](#编写-spi-插件)。插件在 P1 中运行，可以查看已启用的模组并调整 P2 的 Agent 列表。
 
-MixinLib的做法可以抽成一个透明的中间层：Agent在P1(JVM1/启动器)中加载SPI，让模组修改P2(JVM2/游戏本体)的JVM参数，基本是一个Wrapper。JVM参数、类路径、游戏特定参数被包装进`LaunchContext`由插件链式修改，最后用它启动P2。目标主类也能改。P1阶段预加载Mod Jar的类路径脏不脏无所谓，反正启动时就关了。
+## 安装
 
-## 用途
+已在 Windows、Starsector 0.98a-RC8 和 Java 17 下验证过 LiteLoader、LazyLib 3.0 与 Byte Buddy Agent 一起启动。
 
-在第三方启动器造好前引导NanoForge。
+1. 将 `LaunchRedirector-0.1.0-all.jar` 放到固定位置。需要自行编译时，参见[从源码构建](#从源码构建)。
+2. 在 Windows 上打开 Starsector 安装目录的 `vmparams`，在原有的 `-classpath` 前加入以下参数，换成 JAR 的实际路径。升级时直接替换已有的 LR 参数。
 
-## 插件系统
+   ```text
+   -javaagent:D:/Starsector/LaunchRedirector-0.1.0-all.jar
+   ```
 
-经典的SPI+责任链，因为被LaunchWrapper腌入味了所以也提供`PreProcess`/`PostProcess`，外加一个排序系统。
+3. 在游戏启动器中启用模组，启动游戏。LR 根据 `mods/enabled_mods.json` 中的 ID 匹配各模组的 `mod_info.json`。
+
+## 接入已有的 Java Agent
+
+把带有 `Premain-Class` 清单项的 Agent JAR 放在模组目录内。在 `mod_info.json` 旁创建 UTF-8 编码的 `launchredirector.json`。每个模组可声明一个 Agent。最简配置为 `{"jar":"bootstrap/example-agent.jar"}`，无需注册 SPI 或将这个 JAR 加入 `mod_info.json` 的 `jars`。
+
+```text
+mods/ExampleMod/
+├── mod_info.json
+├── launchredirector.json
+└── bootstrap/
+    └── example-agent.jar
+```
+
+假设当前模组的 ID 是 `example_mod`。下面的声明将 `mode=fast,trace=off` 传给 `premain`，并让三个模组的 Agent 按 `core_mod` → `example_mod` → `render_mod` 执行。
+
+```json
+{
+  "jar": "bootstrap/example-agent.jar",
+  "args": "mode=fast,trace=off",
+  "after": ["core_mod"],
+  "before": ["render_mod"]
+}
+```
+
+| 字段 | 取值 |
+| --- | --- |
+| `jar` | 必填。相对于模组根目录的路径。解析符号链接后，文件也必须位于该目录内。JVM 使用 `=` 分隔参数，因此完整路径不能包含 `=`。 |
+| `args` | 可选。作为一个字符串传入，可包含空格、`#` 和 `=`。省略时传入 `null`，写成 `""` 时传入空字符串。 |
+| `after` | 可选。先于当前 Agent 执行的模组 ID 数组。 |
+| `before` | 可选。晚于当前 Agent 执行的模组 ID 数组。 |
+
+`before` 和 `after` 只约束有效声明之间的顺序。LR 按模组 ID 的字典序遍历，先处理每个 Agent 的前置项。缺席的目标会被忽略。遇到循环时，LR 跳过形成闭环的那条约束，并在日志里列出涉及的 ID。
+
+P2 先继承 P1 中除 LR 自身外的 Agent，再追加排好序的声明。若声明指向已继承的同一个 JAR，LR 沿用原有参数和位置。
+
+## 编写 SPI 插件
+
+下面的插件从只读模组索引中找到 `example_mod` 的目录，供 P2 通过 `System.getProperty("example.modDir")` 读取。
+
+在模组工程中将 `LaunchRedirector-0.1.0.jar` 放入 `libs/`，在 Gradle 的 `dependencies` 中添加 `compileOnly(files("libs/LaunchRedirector-0.1.0.jar"))`。创建 `src/main/java/example/ExampleLaunchPlugin.java`。
 
 ```java
-public interface ILaunchConfigPlugin {
+package example;
 
-    int DEFAULT_PRIORITY = 100;
+import io.github.nanoforged.launchredirector.api.ILaunchConfigPlugin;
+import io.github.nanoforged.launchredirector.api.LaunchContext;
+import io.github.nanoforged.launchredirector.api.MutableLaunchContext;
 
-    default void preProcess(Map<String, Integer> plugins) {
-        //NOP
-    };
-
-    LaunchContext process(MutableLaunchContext ctx);
-
-    default void postProcess(LaunchContext ctx) {
-        //NOP
-    };
-
-    default int getPriority() {
-        Order order = this.getClass().getAnnotation(Order.class);
-        return order == null ? DEFAULT_PRIORITY : order.value();
-    }
-
-    @Target(ElementType.TYPE)
-    @Retention(RetentionPolicy.RUNTIME)
-    @interface Order {
-        int value();
+@ILaunchConfigPlugin.Order(120)
+public final class ExampleLaunchPlugin implements ILaunchConfigPlugin {
+    @Override
+    public LaunchContext process(MutableLaunchContext ctx) {
+        var mod = ctx.getEnabledMods().get("example_mod");
+        if (mod != null) {
+            ctx.addSystemProperty("example.modDir", mod.directory().toString());
+        }
+        return ctx.build();
     }
 }
 ```
 
-`process`拿到一个可变CTX，调整后用`build()`返回不可变CTX给LR；`postProcess`在所有插件跑完后拿到最终不可变CTX，它会被组装成启动命令行；`preProcess`拿到全部已知插件的全限定名与优先度，便于构建有状态插件。`Order`注解直接填优先度值即可。
+创建服务文件 `src/main/resources/META-INF/services/io.github.nanoforged.launchredirector.api.ILaunchConfigPlugin`，内容为实现类的全限定名。
 
-## 责任链契约
+```text
+example.ExampleLaunchPlugin
+```
 
-插件可以依赖以下行为，改动它们属于破坏性变更。
+将实现类和服务文件一起打包成 `jars/example-launch.jar`，把这个相对路径加入模组 `mod_info.json` 的 `jars` 数组。LR 只把含上述服务文件的模组 JAR 加入 P1 的系统类路径。
 
-**执行顺序**
+### 插件顺序与上下文
 
-`preProcess`（全部插件，此时还没有CTX）→ `process`（按优先级升序逐个传递CTX）→ `postProcess`（全部插件，拿到最终CTX）。
+`@ILaunchConfigPlugin.Order` 控制 P1 插件顺序，默认值为 `100`。数值小的先执行，同值按类的全限定名排序。所有插件完成一个阶段后，再一起进入下一阶段。
 
-优先级**数值越大越晚执行**，因此能看到并覆盖更多已修改的上下文；没有`@Order`时取`DEFAULT_PRIORITY`（100）。同优先级的插件按**类名**排序，这是刻意的：`ServiceLoader`不保证迭代顺序。
-
-**失败隔离**
-
-单个插件失败不会中止重启流程：
-
-| 情况 | 行为 |
+| 阶段 | 可用数据与行为 |
 | --- | --- |
-| `getPriority()`抛异常 | 按`DEFAULT_PRIORITY`继续参与 |
-| `preProcess`/`postProcess`抛异常 | 记日志，跳过该插件的这一阶段 |
-| `process`抛异常或返回`null` | 丢弃该插件的可变CTX，沿用上一个CTX |
+| `preProcess` | 读取插件类名到优先级的只读映射。 |
+| `process` | 接收上一步结果的独立副本。用 `add*`、`remove*` 或 `modify*` 修改集合，返回 `ctx.build()`。抛出异常或返回 `null` 时，LR 沿用上一步结果。 |
+| `postProcess` | 读取插件链的最终结果。随后 LR 写回 `startFS`、`startSound`、`startRes`，并将 P2 的 `launch.redirector.state` 设为 `GAME`。 |
 
-唯一的硬失败是拿不到`Instrumentation`：那时没有任何模组jar能被加载。
+- `ctx.getEnabledMods()` 按模组 ID 提供只读索引，包含纯内容模组。重复 ID 按目录排序取第一个。`directory()` 返回绝对目录，`jars()` 按声明顺序列出 `mod_info.json` 中实际存在的 JAR，路径去重。
+- `ctx.getJavaAgents()` 返回按插入顺序迭代的只读集合。可在 `process` 中用 `modifyJavaAgents(...)` 增删或重新排列 Agent。P2 按插件链结束时的顺序调用 `premain`。
 
-**上下文**
+[插件接口](src/main/java/io/github/nanoforged/launchredirector/api/ILaunchConfigPlugin.java) · [可修改的启动上下文](src/main/java/io/github/nanoforged/launchredirector/api/MutableLaunchContext.java) · [模组索引条目](src/main/java/io/github/nanoforged/launchredirector/api/model/EnabledMod.java)
 
-插件拿到的`MutableLaunchContext`是上一次结果的**独立副本**，插件之间不会互相看到对方正在改的对象。
+## 排查启动问题
 
-- 集合型getter返回**不可变快照**，请用`add*`/`remove*`/`with*`方法修改。
-- setter做null校验：集合参数为null抛`NullPointerException`，元素为null则丢弃并记日志。
-- `build()`校验`javaHome`、`mainClass`、`workingDirectory`，缺失时抛指名道姓的`IllegalStateException`。
-- `jvmArgs`与`programArgs`是有序`List`，重复项合法且位置有意义，**不会**去重；类路径有序但去重，因此是`Set`。
-- 类路径条目传**目录**时展开为「目录 + `目录/*`」：目录当类根用，`/*`额外收进其中**直接**含有的jar。不递归，目录内无jar则不发`/*`。
+在 P1 的 JVM 参数中加入 `-Dlaunch.redirector.log=true`，查看启动器工作目录下的 `launchredirector.log`。用 `-Dlaunch.redirector.log.file=<路径>` 指定日志文件，用 `-Dlaunch.redirector.verbose=true` 记录调试信息和插件异常堆栈。
 
-> 破坏性变更：`getJvmArgs()`从`Set<String>`变成`List<String>`，集合型getter返回不可变快照。依赖`ctx.getJvmArgs().add(...)`或`instanceof Set`的插件需改用`addJvmArgs(...)`。
+| 现象 | 检查项 |
+| --- | --- |
+| P2 命令里缺少 Agent | 核对模组启用状态、声明文件位置、JAR 路径和 `Premain-Class`。搜索日志中的 `Ignoring agent` 或 `Agent already registered`。 |
+| SPI 插件未执行 | 查看 JAR 内的 `META-INF/services/` 和实现类全限定名，核对 `mod_info.json` 的 `jars`。搜索 `Cannot load launch config plugin`。 |
+| 出现 `Child process created` 后游戏退出 | 这条日志表示 P2 进程已创建。查看 P2 的标准错误输出，Agent 加载失败或 `premain` 抛出未捕获的异常会中止 JVM 启动。 |
 
-**子进程参数回写**
+## 从源码构建
 
-`startFS` / `startSound` / `startRes`既是P1读取配置的来源，也是回写给P2的通道：链跑完后LR把插件改过的值写回这三个属性，插件的修改才能穿过进程边界。同时把阶段标记置为`GAME`，让子进程里被注入的agent保持惰性。
+使用 JDK 17，在仓库根目录执行以下命令。
+
+```powershell
+.\gradlew.bat build shadowJar
+```
+
+Linux 和 macOS 使用 `sh ./gradlew build shadowJar`。构建会运行测试，并在 `build/libs/` 生成启动器使用的 `LaunchRedirector-0.1.0-all.jar` 和插件编译使用的 `LaunchRedirector-0.1.0.jar`。运行时由 Starsector 提供 `org.json`。

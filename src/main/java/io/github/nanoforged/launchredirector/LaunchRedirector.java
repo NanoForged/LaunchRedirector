@@ -92,12 +92,33 @@ public class LaunchRedirector {
             pb.directory(finalCtx.getWorkingDirectory().toFile());
             pb.environment().putAll(finalCtx.getEnvironment());
             pb.inheritIO();
-            var p = pb.start();
+            var p = startChild(pb);
             Log.info("[LaunchRedirector] Child process created: " + p.pid());
             System.exit(0);
         } catch (Exception e) {
             Log.error("[LaunchRedirector] Failed to start the relaunched child process", e);
             System.exit(RELAUNCH_FAILED_EXIT_CODE);
+        }
+    }
+
+    static Process startChild(ProcessBuilder builder) throws IOException {
+        // Windows' legacy ProcessBuilder quoting can split a JSON agent argument at an embedded
+        // space, turning part of the payload into the main class. Let the JDK escape it for java.exe.
+        if (File.separatorChar != '\\' || builder.command().stream().noneMatch(arg ->
+                arg.startsWith(AgentSpec.Type.JAVAAGENT.getFlag()) && arg.contains("\""))) {
+            return builder.start();
+        }
+
+        String key = "jdk.lang.Process.allowAmbiguousCommands";
+        String previous = System.setProperty(key, "false");
+        try {
+            return builder.start();
+        } finally {
+            if (previous == null) {
+                System.clearProperty(key);
+            } else {
+                System.setProperty(key, previous);
+            }
         }
     }
 
